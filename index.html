@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI ตรวจจับคนเรียกหุ่นยนต์</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>🤖 AI ตรวจจับคนเรียกหุ่นยนต์ — แบมือ = เรียก · กำมือ = หยุด</h1>
+  <span id="status" class="chip loading">กำลังเริ่ม...</span>
+  <a class="navlink" href="robot.html">🚗 ไปโหมดหุ่นยนต์ (เรียกแล้วเดินไปหา) →</a>
+</header>
+
+<main>
+  <section>
+    <div class="stage">
+      <video id="video" muted playsinline></video>
+      <canvas id="overlay"></canvas>
+      <div id="stageMsg" class="msg">กำลังโหลด AI และเปิดกล้อง...<br>ถ้าเบราว์เซอร์ถามสิทธิ์กล้อง ให้กด "อนุญาต"</div>
+      <div id="banner" class="banner"></div>
+    </div>
+    <div class="holdbar"><div id="holdFill"></div></div>
+    <div id="holdLabel" class="holdlabel">ยกมือแบค้างไว้จนแถบเต็ม = เรียกหุ่นยนต์</div>
+  </section>
+
+  <aside class="panel">
+    <div class="card">
+      <h2>ควบคุม</h2>
+      <div class="row" style="margin-bottom:10px">
+        <button id="btnStart" class="primary">▶ เริ่ม</button>
+        <button id="btnStop">■ หยุด</button>
+      </div>
+      <select id="camera" title="เลือกกล้อง"><option>— ยังไม่ได้เปิดกล้อง —</option></select>
+    </div>
+
+    <div class="card">
+      <h2>สิ่งที่ AI เห็นตอนนี้</h2>
+      <dl class="stats">
+        <dt>ท่ามือ</dt><dd id="sGesture" class="big">—</dd>
+        <dt>ความมั่นใจ</dt><dd id="sScore">—</dd>
+        <dt>ยกมือแล้ว?</dt><dd id="sRaised">—</dd>
+        <dt>ตำแหน่ง</dt><dd id="sDir">—</dd>
+        <dt>ระยะ (ประมาณ)</dt><dd id="sDist">—</dd>
+        <dt>จำนวนมือ</dt><dd id="sCount">0</dd>
+        <dt>ความเร็ว</dt><dd id="sFps">—</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h2>คำสั่งล่าสุดที่จะส่งให้หุ่นยนต์ (ตอนนี้ยังไม่ได้ต่อมอเตอร์)</h2>
+      <div id="cmd" class="cmd">—</div>
+    </div>
+
+    <div class="card">
+      <h2>ปรับค่า (จำค่าไว้ให้อัตโนมัติ)</h2>
+      <div id="controls"></div>
+      <div id="toggles"></div>
+      <label class="toggle"><input type="checkbox" id="sound" checked> มีเสียงตอนเรียก/หยุด</label>
+      <button id="btnReset" style="margin-top:6px">คืนค่าเริ่มต้น</button>
+    </div>
+
+    <div class="card">
+      <h2>บันทึกเหตุการณ์</h2>
+      <ul id="log" class="log"></ul>
+    </div>
+  </aside>
+</main>
+
+<script type="module">
+import "./app-shell.js"; // ปิดหน้าต่าง = ปิดโปรแกรม (ตอนเปิดผ่าน เปิดแบบเว็บ.bat)
+import { HandCallDetector, DEFAULT_SETTINGS } from "./hand-detector.js";
+
+const $ = (id) => document.getElementById(id);
+
+// ---------- จำค่าที่ปรับไว้ในเครื่อง (localStorage) ----------
+const SAVE_KEY = "pr-robot-hand-settings-v1";
+const CAM_KEY = "pr-robot-camera-id";
+function readJSON(key) {
+  try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }
+}
+function writeStore(key, value) {
+  try { localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value)); } catch {}
+}
+function readCam() {
+  try { return localStorage.getItem(CAM_KEY) || null; } catch { return null; }
+}
+
+// ---------- สร้างตัวตรวจจับ ----------
+const detector = new HandCallDetector({
+  video: $("video"),
+  canvas: $("overlay"),
+  settings: readJSON(SAVE_KEY),
+  deviceId: readCam(),
+});
+
+// ---------- 1) สถานะ ----------
+detector.addEventListener("status", (e) => {
+  const { text, level } = e.detail;
+  $("status").textContent = text;
+  $("status").className = "chip " + level;
+  const msg = $("stageMsg");
+  if (level === "ok") msg.hidden = true;
+  else { msg.hidden = false; msg.textContent = text; }
+});
+
+// ---------- 2) มีคนเรียก (แบมือค้าง) ----------
+detector.addEventListener("call", (e) => {
+  const h = e.detail;
+  showBanner(`✋ มีคนเรียก! → ${h.directionTh}`, "call");
+  beep([660, 880]);
+  addLog(`✋ <b>เรียก</b> · ${h.directionTh} · ระยะ${h.distanceTh} · มั่นใจ ${Math.round(h.score * 100)}%`);
+  sendToRobot({ type: "CALL", direction: h.direction, offset: +h.offset.toFixed(2), distance: h.distance });
+});
+
+// ---------- 3) กำมือ = สั่งหยุด ----------
+detector.addEventListener("stop", (e) => {
+  showBanner("✊ หยุด!", "stop");
+  beep([330]);
+  addLog(`✊ <b>หยุด</b> · ${e.detail.directionTh}`);
+  sendToRobot({ type: "STOP" });
+});
+
+// ---------- 4) ข้อมูลทุกเฟรม (ไว้แสดงผล) ----------
+const STATE_TEXT = {
+  "no-hand": "ยกมือแบค้างไว้จนแถบเต็ม = เรียกหุ่นยนต์",
+  hand: "เห็นมือแล้ว — ยกมือ แบมือ ให้สูงกว่าเส้นเหลือง",
+  holding: "กำลังนับ... แบมือค้างไว้",
+  cooldown: "เพิ่งเรียกไป รอสักครู่ก่อนเรียกซ้ำ",
+  called: "✋ เรียกแล้ว!",
+  stopped: "✊ สั่งหยุดแล้ว",
+};
+detector.addEventListener("frame", (e) => {
+  const f = e.detail;
+  const h = f.target || f.hands[0];
+  $("sGesture").textContent = h ? h.gestureTh : "ไม่เห็นมือ";
+  $("sScore").textContent = h ? Math.round(h.score * 100) + "%" : "—";
+  $("sRaised").textContent = h ? (h.raised ? "ใช่ ✔" : "ยังไม่สูงพอ") : "—";
+  $("sDir").textContent = h ? h.directionTh : "—";
+  $("sDist").textContent = h ? `${h.distanceTh} (ฝ่ามือ ${h.palmSize.toFixed(2)})` : "—";
+  $("sCount").textContent = f.hands.length;
+  $("sFps").textContent = `${f.fps.toFixed(0)} เฟรม/วินาที (${f.delegate})`;
+  $("holdFill").style.width = (f.callProgress * 100).toFixed(0) + "%";
+  $("holdLabel").textContent = STATE_TEXT[f.state] || "";
+});
+
+// ---------- จุดต่อกับหุ่นยนต์ (อนาคต) ----------
+// ตอนนี้แค่แสดงผลบนจอ — ภายหลังเปลี่ยนเป็นส่งไป ESP32/Arduino หรือแท็บหน้าหุ่นยนต์
+function sendToRobot(command) {
+  $("cmd").textContent = JSON.stringify(command);
+  console.log("ส่งคำสั่งให้หุ่นยนต์:", command);
+}
+
+// ---------- ปุ่มเริ่ม / หยุด ----------
+$("btnStart").onclick = async () => {
+  try { await detector.start(); await refreshCameras(); } catch (err) { console.error(err); }
+};
+$("btnStop").onclick = () => detector.stop();
+
+// ---------- เลือกกล้อง (เสียบกล้อง USB แล้วเลือกตรงนี้) ----------
+async function refreshCameras() {
+  const sel = $("camera");
+  const cams = await HandCallDetector.listCameras();
+  sel.innerHTML = "";
+  cams.forEach((c, i) => sel.add(new Option(c.label || `กล้อง ${i + 1}`, c.deviceId)));
+  const cur = detector.currentDeviceId();
+  if (cur) sel.value = cur;
+}
+$("camera").onchange = async (e) => {
+  writeStore(CAM_KEY, e.target.value);
+  try { await detector.setCamera(e.target.value); } catch (err) { console.error(err); }
+};
+navigator.mediaDevices?.addEventListener("devicechange", refreshCameras);
+
+// ---------- แถบปรับค่า ----------
+const SLIDERS = [
+  { key: "minHandDetection", label: "เกณฑ์ว่า \"นี่คือมือ\" (ต่ำ = เห็นมือคนไกลง่ายขึ้น)", min: 0.2, max: 0.8, step: 0.05, fmt: (v) => Math.round(v * 100) + "%" },
+  { key: "minScore", label: "AI ต้องมั่นใจอย่างน้อย", min: 0.3, max: 0.95, step: 0.05, fmt: (v) => Math.round(v * 100) + "%" },
+  { key: "holdMs", label: "ต้องแบมือค้างนาน", min: 200, max: 2000, step: 100, fmt: (v) => (v / 1000).toFixed(1) + " วินาที" },
+  { key: "raiseLine", label: "ความสูงเส้นยกมือ (เส้นเหลือง)", min: 0.2, max: 1, step: 0.05, fmt: (v) => Math.round(v * 100) + "% จากขอบบน" },
+  { key: "cooldownMs", label: "พักก่อนเรียกซ้ำได้", min: 0, max: 10000, step: 500, fmt: (v) => (v / 1000).toFixed(1) + " วินาที" },
+];
+const TOGGLES = [
+  { key: "requireRaised", label: "ต้องยกมือสูงกว่าเส้นเหลือง" },
+  { key: "mirror", label: "แสดงภาพแบบกระจกเงา" },
+  { key: "flipDirection", label: "สลับซ้าย/ขวา (ถ้าทิศออกมากลับด้าน)" },
+];
+const SAVED_KEYS = [...SLIDERS.map((s) => s.key), ...TOGGLES.map((t) => t.key)];
+
+function saveSettings() {
+  const out = {};
+  for (const k of SAVED_KEYS) out[k] = detector.settings[k];
+  writeStore(SAVE_KEY, out);
+}
+
+function buildControls() {
+  $("controls").innerHTML = "";
+  for (const c of SLIDERS) {
+    const wrap = document.createElement("div");
+    wrap.className = "ctl";
+    wrap.innerHTML = `<label><span>${c.label}</span><b></b></label>
+      <input type="range" min="${c.min}" max="${c.max}" step="${c.step}">`;
+    const input = wrap.querySelector("input");
+    const out = wrap.querySelector("b");
+    input.value = detector.settings[c.key];
+    out.textContent = c.fmt(+input.value);
+    input.oninput = () => {
+      detector.updateSettings({ [c.key]: +input.value });
+      out.textContent = c.fmt(+input.value);
+      saveSettings();
+    };
+    $("controls").append(wrap);
+  }
+  $("toggles").innerHTML = "";
+  for (const t of TOGGLES) {
+    const label = document.createElement("label");
+    label.className = "toggle";
+    label.innerHTML = `<input type="checkbox"> ${t.label}`;
+    const input = label.querySelector("input");
+    input.checked = !!detector.settings[t.key];
+    input.onchange = () => { detector.updateSettings({ [t.key]: input.checked }); saveSettings(); };
+    $("toggles").append(label);
+  }
+}
+$("btnReset").onclick = () => {
+  const def = {};
+  for (const k of SAVED_KEYS) def[k] = DEFAULT_SETTINGS[k];
+  detector.updateSettings(def);
+  saveSettings();
+  buildControls();
+};
+buildControls();
+
+// ---------- ป้ายใหญ่ + เสียง + บันทึก ----------
+let bannerTimer = 0;
+function showBanner(text, kind) {
+  const b = $("banner");
+  b.textContent = text;
+  b.className = `banner ${kind} show`;
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => b.classList.remove("show"), 2000);
+}
+
+let audioCtx = null;
+function beep(freqs) {
+  if (!$("sound").checked) return;
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    audioCtx.resume();
+    let t = audioCtx.currentTime;
+    for (const f of freqs) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.frequency.value = f;
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      gain.gain.setValueAtTime(0.2, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.start(t);
+      osc.stop(t + 0.2);
+      t += 0.12;
+    }
+  } catch {}
+}
+// เบราว์เซอร์ยอมให้เล่นเสียงหลังผู้ใช้คลิกหน้าเว็บอย่างน้อย 1 ครั้ง
+document.addEventListener("pointerdown", () => { try { audioCtx = audioCtx || new AudioContext(); audioCtx.resume(); } catch {} }, { once: true });
+
+function addLog(html) {
+  const li = document.createElement("li");
+  li.innerHTML = `<time>${new Date().toLocaleTimeString("th-TH")}</time>${html}`;
+  $("log").prepend(li);
+  while ($("log").children.length > 12) $("log").lastChild.remove();
+}
+
+// ---------- เปิดหน้าเว็บ = เริ่มทำงานทันที ----------
+$("btnStart").click();
+
+// ให้เปิดดูค่าใน Console ได้ (กด F12 แล้วพิมพ์ detector)
+window.detector = detector;
+</script>
+</body>
+</html>

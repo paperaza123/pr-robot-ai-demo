@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>โหมดหุ่นยนต์ เรียกแล้วเดินไปหา</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%A4%96%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>🚗 โหมดหุ่นยนต์ — มีคนเรียกแล้วเดินไปหา</h1>
+  <span id="aiStatus" class="chip loading">กำลังเริ่ม AI...</span>
+  <span id="linkStatus" class="chip">ESP32: ยังไม่ต่อ</span>
+  <a class="navlink" href="index.html">← หน้าปรับจูนการตรวจมือ</a>
+</header>
+
+<main>
+  <section>
+    <div class="stage">
+      <video id="video" muted playsinline></video>
+      <canvas id="overlay"></canvas>
+      <div id="stageMsg" class="msg">กำลังโหลด AI 2 โมเดล (มือ + ตัวคน) และเปิดกล้อง...</div>
+      <div id="banner" class="banner"></div>
+    </div>
+
+    <div class="statebar">
+      <span id="state" class="state idle">รอคนเรียก</span>
+      <span id="reason" class="reason">ยกมือแบค้างไว้เพื่อเรียกหุ่น · กำมือ = สั่งหยุด</span>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <h2>หุ่นจะขยับแบบนี้</h2>
+      <div class="drive">
+        <div class="wheel"><span>ล้อซ้าย</span><div class="track"><div id="fillL" class="fill"></div></div><b id="valL">0</b></div>
+        <div class="wheel"><span>ล้อขวา</span><div class="track"><div id="fillR" class="fill"></div></div><b id="valR">0</b></div>
+        <div id="motionIcon" class="motion">■</div>
+        <div>
+          <div id="motionText" class="motion-text">หยุด</div>
+          <p id="armNote" class="hint">ยังไม่ได้อนุญาตให้ขยับ — แสดงบนจออย่างเดียว</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <div class="card">
+      <h2>ความปลอดภัย</h2>
+      <div class="arm-row">
+        <label><input type="checkbox" id="arm"> อนุญาตให้หุ่นขยับจริง</label>
+      </div>
+      <button id="estop" class="estop">■ หยุดฉุกเฉิน (Spacebar)</button>
+      <p class="hint" style="margin-top:8px">ถ้าไม่ติ๊ก หุ่นจะคิดและแสดงผลบนจอ แต่ส่งแค่คำสั่ง "หยุด" ไปที่ ESP32 · สลับไปหน้าอื่น = หยุดอัตโนมัติ</p>
+    </div>
+
+    <div class="card">
+      <h2>เชื่อมต่อ ESP32</h2>
+      <select id="linkKind">
+        <option value="none">ไม่ต่อ (ดูผลบนจออย่างเดียว)</option>
+        <option value="websocket">WiFi (WebSocket)</option>
+        <option value="serial">สาย USB (Web Serial)</option>
+      </select>
+      <div id="wsRow" style="margin-top:8px">
+        <input type="text" id="wsUrl" spellcheck="false">
+        <p class="hint" style="margin-top:6px">ESP32 จำลอง: ws://127.0.0.1:8081 · ESP32 จริง: ws://(IP ที่ ESP32 แสดงใน Serial Monitor):81</p>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="btnConnect" class="primary">เชื่อมต่อ</button>
+        <button id="btnDisconnect">ตัดการเชื่อมต่อ</button>
+        <button id="btnPing">ทดสอบ (P)</button>
+      </div>
+      <dl class="stats" style="margin-top:10px">
+        <dt>ส่งล่าสุด</dt><dd id="lastSent">—</dd>
+        <dt>ESP32 ตอบ</dt><dd id="lastRecv">—</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h2>กล้อง</h2>
+      <select id="camera"><option>— ยังไม่ได้เปิดกล้อง —</option></select>
+      <dl class="stats" style="margin-top:10px">
+        <dt>คนในภาพ</dt><dd id="sPeople">0</dd>
+        <dt>มือในภาพ</dt><dd id="sHands">0</dd>
+        <dt>ความเร็ว AI</dt><dd id="sFps">—</dd>
+      </dl>
+    </div>
+
+    <div class="card">
+      <h2>ปรับการเดิน (จำค่าไว้ให้อัตโนมัติ)</h2>
+      <div id="controls"></div>
+      <button id="btnReset">คืนค่าเริ่มต้น</button>
+    </div>
+
+    <div class="card">
+      <h2>บันทึกเหตุการณ์</h2>
+      <ul id="log" class="log"></ul>
+    </div>
+  </aside>
+</main>
+
+<script type="module">
+import "./app-shell.js"; // ปิดหน้าต่าง = ปิดโปรแกรม (ตอนเปิดผ่าน เปิดแบบเว็บ.bat)
+import { HandCallDetector } from "./hand-detector.js";
+import { RobotBrain, BRAIN_DEFAULTS, STATE_TH } from "./robot-brain.js";
+import { RobotLink } from "./robot-link.js";
+
+const $ = (id) => document.getElementById(id);
+
+// ---------- จำค่าในเครื่อง (ใช้ร่วมกับหน้า index.html: ค่าการตรวจมือ + กล้องที่เลือก) ----------
+const HAND_KEY = "pr-robot-hand-settings-v1";
+const CAM_KEY = "pr-robot-camera-id";
+const BRAIN_KEY = "pr-robot-brain-v1";
+const LINK_KEY = "pr-robot-link-v1";
+function readRaw(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function readJSON(key) { try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; } }
+function writeRaw(key, v) { try { localStorage.setItem(key, v); } catch {} }
+function writeJSON(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} }
+
+// ---------- 3 ชิ้นหลัก: ตา (AI) → สมอง → ตัวส่งคำสั่ง ----------
+const detector = new HandCallDetector({
+  video: $("video"),
+  canvas: $("overlay"),
+  settings: readJSON(HAND_KEY),
+  deviceId: readRaw(CAM_KEY),
+  pose: true, // เปิดโมเดลตัวคน: คนเรียกแล้วลดมือลง หุ่นยังตามตัวได้
+});
+const brain = new RobotBrain(readJSON(BRAIN_KEY));
+const link = new RobotLink();
+
+// ================= ตา: AI ตรวจจับ =================
+detector.addEventListener("status", (e) => {
+  const { text, level } = e.detail;
+  $("aiStatus").textContent = text;
+  $("aiStatus").className = "chip " + level;
+  const msg = $("stageMsg");
+  if (level === "ok") msg.hidden = true;
+  else { msg.hidden = false; msg.textContent = text; }
+});
+
+detector.addEventListener("call", (e) => {
+  const h = e.detail;
+  if (brain.onCall(h)) {
+    showBanner(`✋ มีคนเรียก → ${h.directionTh}`, "call");
+    beep([660, 880]);
+    addLog(`✋ <b>มีคนเรียก</b> ทาง${h.directionTh} · ${h.caller ? "เจอตัวคนแล้ว (ตามตัว)" : "ยังไม่เห็นตัวคน (ตามมือ)"}`);
+  } else {
+    addLog(`✋ มีคนเรียก แต่หุ่นกำลัง${STATE_TH[brain.state]}อยู่ — ไม่รับงานซ้อน`);
+  }
+});
+
+detector.addEventListener("stop", () => {
+  if (brain.state !== "idle") {
+    brain.onStopGesture();
+    showBanner("✊ หยุด!", "stop");
+    beep([330]);
+  }
+});
+
+let lastFrameAt = 0;
+detector.addEventListener("frame", (e) => {
+  const f = e.detail;
+  lastFrameAt = performance.now();
+  brain.onFrame(f);
+  // บอกตัวตรวจจับให้วาดกรอบรอบคนที่หุ่นกำลังไปหา
+  const t = brain.target;
+  detector.targetMarker = t
+    ? { x: t.x, y: t.y, size: t.mode === "body" ? t.size : t.size * 1.5, label: `${STATE_TH[brain.state]} (${Math.round(Math.min(1, t.closeness) * 100)}%)` }
+    : null;
+  $("sPeople").textContent = f.people.length;
+  $("sHands").textContent = f.hands.length;
+  $("sFps").textContent = `${f.fps.toFixed(0)} เฟรม/วินาที (${f.delegate})`;
+});
+
+// ================= สมอง =================
+brain.addEventListener("state", (e) => {
+  const { state, reason, stateTh } = e.detail;
+  $("state").textContent = stateTh;
+  $("state").className = "state " + state;
+  $("reason").textContent = reason;
+  addLog(`➜ <b>${stateTh}</b> — ${reason}`);
+  if (state === "arrived") { showBanner("👋 ถึงแล้ว!", "call"); beep([523, 659, 784]); }
+  if (state === "lost") { showBanner("❓ หาไม่เจอ หยุดรอ", "info"); beep([300, 250]); }
+});
+
+brain.addEventListener("command", (e) => {
+  const c = e.detail;
+  setWheel($("fillL"), $("valL"), c.left);
+  setWheel($("fillR"), $("valR"), c.right);
+  const [icon, text] = motion(c.left, c.right);
+  $("motionIcon").textContent = icon;
+  $("motionText").textContent = text;
+});
+
+function setWheel(fill, label, v) {
+  fill.style.background = v >= 0 ? "var(--green)" : "var(--red)";
+  fill.style.height = Math.abs(v) / 2 + "%";
+  fill.style.top = v >= 0 ? "auto" : "50%";
+  fill.style.bottom = v >= 0 ? "50%" : "auto";
+  label.textContent = (v > 0 ? "+" : "") + v;
+}
+
+function motion(l, r) {
+  if (l === 0 && r === 0) return ["■", "หยุด"];
+  if (l > 0 && r > 0) {
+    if (Math.abs(l - r) <= 5) return ["⬆", "เดินหน้าตรง"];
+    return l > r ? ["↗", "เดินหน้า + เลี้ยวขวา"] : ["↖", "เดินหน้า + เลี้ยวซ้าย"];
+  }
+  if (l < 0 && r < 0) return ["⬇", "ถอยหลัง"];
+  return l > r ? ["↻", "หมุนตัวไปทางขวา"] : ["↺", "หมุนตัวไปทางซ้าย"];
+}
+
+// ================= ส่งคำสั่งให้ ESP32 วินาทีละ 10 ครั้ง (เป็น "ชีพจร" ด้วย) =================
+const SEND_HZ = 10;
+setInterval(() => {
+  const fresh = performance.now() - lastFrameAt < 500; // AI ยังทำงานอยู่ไหม
+  const armed = $("arm").checked;
+  let line;
+  if (armed && fresh && !document.hidden) {
+    const c = brain.command;
+    link.sendMotors(c.left, c.right);
+    line = `M ${c.left} ${c.right}`;
+  } else {
+    link.sendStop(); // ไม่อนุญาต / AI ค้าง / สลับหน้า → สั่งหยุดตลอด
+    line = "S";
+  }
+  $("lastSent").textContent = link.connected ? `${line}  (ส่งแล้ว ${link.sent} ครั้ง)` : `${line}  (ยังไม่ได้ต่อ ESP32)`;
+  $("armNote").textContent = armed
+    ? (fresh ? "อนุญาตแล้ว — ส่งคำสั่งนี้ให้ ESP32 จริง" : "AI ไม่ทำงาน — ส่งคำสั่งหยุด")
+    : "ยังไม่ได้อนุญาตให้ขยับ — แสดงบนจออย่างเดียว";
+}, 1000 / SEND_HZ);
+
+// ================= ความปลอดภัย =================
+function emergencyStop(reason) {
+  brain.emergencyStop();
+  $("arm").checked = false;
+  for (let i = 0; i < 3; i++) link.sendStop();
+  showBanner("■ หยุดฉุกเฉิน", "stop");
+  addLog(`■ <b>หยุดฉุกเฉิน</b> — ${reason}`);
+}
+$("estop").onclick = () => emergencyStop("กดปุ่ม");
+document.addEventListener("keydown", (e) => {
+  if (e.target instanceof Element && e.target.matches("input[type=text], select")) return; // กำลังพิมพ์ในช่อง
+  if (e.code === "Space" || e.code === "Escape") {
+    e.preventDefault();
+    emergencyStop("กดคีย์บอร์ด");
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && $("arm").checked) emergencyStop("สลับไปหน้าอื่น");
+});
+$("arm").onchange = () => addLog($("arm").checked ? "⚠ <b>อนุญาตให้หุ่นขยับจริง</b>" : "ยกเลิกการอนุญาตให้ขยับ");
+
+// ================= เชื่อมต่อ ESP32 =================
+const linkSaved = { kind: "none", wsUrl: "ws://127.0.0.1:8081", ...readJSON(LINK_KEY) };
+$("linkKind").value = linkSaved.kind;
+$("wsUrl").value = linkSaved.wsUrl;
+function syncLinkUI() {
+  $("wsRow").hidden = $("linkKind").value !== "websocket";
+  writeJSON(LINK_KEY, { kind: $("linkKind").value, wsUrl: $("wsUrl").value.trim() });
+}
+$("linkKind").onchange = syncLinkUI;
+$("wsUrl").onchange = syncLinkUI;
+syncLinkUI();
+
+$("btnConnect").onclick = async () => {
+  syncLinkUI();
+  const kind = $("linkKind").value;
+  try {
+    if (kind === "websocket") link.connectWebSocket($("wsUrl").value.trim());
+    else if (kind === "serial") await link.connectSerial();
+    else link.disconnect();
+  } catch (err) {
+    addLog("ต่อ ESP32 ไม่สำเร็จ: " + err.message);
+  }
+};
+$("btnDisconnect").onclick = () => link.disconnect();
+$("btnPing").onclick = () => link.ping();
+
+link.addEventListener("status", (e) => {
+  const { status, text } = e.detail;
+  $("linkStatus").textContent = "ESP32: " + text;
+  $("linkStatus").className = "chip " + status;
+  addLog("🔌 " + text);
+});
+link.addEventListener("message", (e) => {
+  $("lastRecv").textContent = e.detail;
+  if (!e.detail.startsWith("MOTOR")) addLog("📩 ESP32: " + e.detail);
+});
+
+// เปิดหน้า = ต่อ ESP32 ตามที่เลือกไว้ครั้งก่อนให้เอง
+if (linkSaved.kind === "websocket") link.connectWebSocket(linkSaved.wsUrl);
+if (linkSaved.kind === "serial") link.reconnectSerial().catch(() => {});
+
+// ================= กล้อง =================
+async function refreshCameras() {
+  const sel = $("camera");
+  const cams = await HandCallDetector.listCameras();
+  sel.innerHTML = "";
+  cams.forEach((c, i) => sel.add(new Option(c.label || `กล้อง ${i + 1}`, c.deviceId)));
+  const cur = detector.currentDeviceId();
+  if (cur) sel.value = cur;
+}
+$("camera").onchange = async (e) => {
+  writeRaw(CAM_KEY, e.target.value);
+  try { await detector.setCamera(e.target.value); } catch (err) { console.error(err); }
+};
+navigator.mediaDevices?.addEventListener("devicechange", refreshCameras);
+
+// ================= แถบปรับการเดิน =================
+const pct = (v) => Math.round(v * 100) + "%";
+const sec = (v) => (v / 1000).toFixed(1) + " วินาที";
+const SLIDERS = [
+  { key: "forwardSpeed", label: "ความเร็วเดินหน้าสูงสุด", min: 10, max: 100, step: 5, fmt: (v) => v + "%" },
+  { key: "turnSpeed", label: "ความเร็วเลี้ยวสูงสุด (หุ่นส่าย → ลดลง)", min: 10, max: 60, step: 5, fmt: (v) => v + "%" },
+  { key: "alignZone", label: "เดินได้เมื่อคนเยื้องจากกลางไม่เกิน", min: 0.15, max: 0.8, step: 0.05, fmt: pct },
+  { key: "arriveSize", label: "ถึงแล้วเมื่อไหล่กว้างเท่ากับ (ของภาพ)", min: 0.1, max: 0.6, step: 0.02, fmt: pct },
+  { key: "lostMs", label: "มองไม่เห็นคนนานเท่านี้ = หาไม่เจอ", min: 500, max: 5000, step: 250, fmt: sec },
+  { key: "maxMissionMs", label: "เดินไปหาได้นานสุด", min: 5000, max: 60000, step: 5000, fmt: sec },
+];
+function buildControls() {
+  $("controls").innerHTML = "";
+  for (const c of SLIDERS) {
+    const wrap = document.createElement("div");
+    wrap.className = "ctl";
+    wrap.innerHTML = `<label><span>${c.label}</span><b></b></label>
+      <input type="range" min="${c.min}" max="${c.max}" step="${c.step}">`;
+    const input = wrap.querySelector("input");
+    const out = wrap.querySelector("b");
+    input.value = brain.settings[c.key];
+    out.textContent = c.fmt(+input.value);
+    input.oninput = () => {
+      brain.updateSettings({ [c.key]: +input.value });
+      out.textContent = c.fmt(+input.value);
+      const save = {};
+      for (const s of SLIDERS) save[s.key] = brain.settings[s.key];
+      writeJSON(BRAIN_KEY, save);
+    };
+    $("controls").append(wrap);
+  }
+}
+$("btnReset").onclick = () => {
+  const def = {};
+  for (const s of SLIDERS) def[s.key] = BRAIN_DEFAULTS[s.key];
+  brain.updateSettings(def);
+  writeJSON(BRAIN_KEY, def);
+  buildControls();
+};
+buildControls();
+
+// ================= ป้าย / เสียง / บันทึก =================
+let bannerTimer = 0;
+function showBanner(text, kind) {
+  const b = $("banner");
+  b.textContent = text;
+  b.className = `banner ${kind} show`;
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => b.classList.remove("show"), 2000);
+}
+let audioCtx = null;
+function beep(freqs) {
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    audioCtx.resume();
+    let t = audioCtx.currentTime;
+    for (const f of freqs) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.frequency.value = f;
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      gain.gain.setValueAtTime(0.2, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.start(t);
+      osc.stop(t + 0.2);
+      t += 0.12;
+    }
+  } catch {}
+}
+document.addEventListener("pointerdown", () => { try { audioCtx = audioCtx || new AudioContext(); audioCtx.resume(); } catch {} }, { once: true });
+function addLog(html) {
+  const li = document.createElement("li");
+  li.innerHTML = `<time>${new Date().toLocaleTimeString("th-TH")}</time>${html}`;
+  $("log").prepend(li);
+  while ($("log").children.length > 30) $("log").lastChild.remove();
+}
+
+// ================= เปิดหน้า = เริ่มทำงาน =================
+detector.start().then(refreshCameras).catch((err) => console.error(err));
+
+// เปิดดูใน Console ได้ (F12)
+Object.assign(window, { detector, brain, link });
+</script>
+</body>
+</html>
